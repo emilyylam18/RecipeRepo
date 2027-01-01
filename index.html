@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Household recipe box</title>
+<meta name="claude:search" content="A household recipe repository. Add recipes with ingredients and method under rice dishes, dishes without rice, soup, dessert and general dishes, then generate a dinner menu for next week.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f1f8;--card:#fff;--ink:#251d3a;--mute:#655d7a;--line:#d9d4e8;--go:#5b3b9e;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17131f;--card:#221c2f;--ink:#eeeaf8;--mute:#aea6c4;--line:#3b3350;--go:#bda4f5;--on:#17131f;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#17131f;--card:#221c2f;--ink:#eeeaf8;--mute:#aea6c4;--line:#3b3350;--go:#bda4f5;--on:#17131f;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{font-size:2rem;font-weight:800;margin:.5rem 0}h2{font-size:1.15rem;margin:1.5rem 0 .4rem}
+.card{background:var(--card);border-bottom:1px solid var(--line);padding:.6rem .75rem;overflow-wrap:anywhere}
+small{color:var(--mute)}p.t{white-space:pre-wrap}summary{cursor:pointer;font-weight:600}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.4rem;padding:.45rem .7rem}
+input[type=text],select,textarea{width:100%;margin:.25rem 0}button{cursor:pointer}
+.main{background:var(--go);color:var(--on);border-color:var(--go)}
+</style>
+</head>
+<body>
+<main>
+<h1>Recipe box</h1>
+<small id="status">Loading…</small>
+<p><button id="brec" class="main">Recipes</button> <button id="bmenu">Menu</button></p>
+<section id="tmenu" hidden>
+<h2>Next week’s menu</h2>
+<div><label>Soup nights <input type="number" id="soups" min="0" max="7" value="2"></label></div>
+<p><button class="main" id="gen">Generate menu</button></p>
+<div id="menu"></div>
+</section>
+<section id="trec">
+<input type="text" id="q" placeholder="Search names and ingredients" aria-label="Search recipes">
+<select id="filter" aria-label="Recipe type"><option value="">All types</option></select>
+<p><a href="#formhead" id="jump" style="color:var(--go)">Add recipes</a></p>
+<div id="list"></div>
+<h2 id="formhead">Add a recipe</h2>
+<input type="text" id="name" placeholder="Recipe name" aria-label="Recipe name">
+<select id="cat" aria-label="Category"></select>
+<textarea id="ing" rows="5" placeholder="Ingredients, one per line" aria-label="Ingredients"></textarea>
+<textarea id="steps" rows="5" placeholder="Method" aria-label="Method"></textarea>
+<input type="text" id="url" placeholder="Source link (optional)" aria-label="Source link">
+<button class="main" id="save">Save recipe</button> <button id="cancel" hidden>Cancel</button>
+<h2>Bulk add</h2>
+<small>One per line: a dish name or link, a comma, then the type (rice, no rice, soup, dessert or general).</small>
+<textarea id="bulk" rows="6" placeholder="Mapo tofu, rice" aria-label="Bulk list"></textarea>
+<input type="file" id="file" accept=".txt,.csv" aria-label="Upload a list">
+<p><button class="main" id="addall">Add all</button></p>
+</section>
+</main>
+<script>
+const C={rice:"Meals - Adding Rice",norice:"Meals - One Dish",soup:"Soup",dessert:"Dessert",general:"General dishes"};
+const SCRAPER=""; // paste your Cloudflare Worker address here, no trailing slash
+const plain=t=>new DOMParser().parseFromString(t||"","text/html").body.textContent;
+const $=i=>document.getElementById(i);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+let recipes={},menu={},db=null,ready=false,editing=null;
+for(const k in C){const o=el("option",C[k]);o.value=k;$("cat").append(o)}
+const say=t=>$("status").textContent=t;
+async function save(col,id,val){
+  const store=col==="recipes"?recipes:menu;
+  try{
+    if(db){const r=db.doc(col+"/"+id);val?await r.set(val):await r.delete()}
+    if(val)store[id]=val;else delete store[id];
+    if(!db)localStorage.setItem("box",JSON.stringify({recipes,menu}));
+    render();return true;
+  }catch(e){say("That didn’t save. Check your access and try again.");$("status").scrollIntoView();return false}
+}
+const shuffle=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(v=>v[1]);
+const ids=(...cats)=>Object.keys(recipes).filter(id=>cats.includes(recipes[id].cat));
+function bag(list){let b=[];return()=>{if(!b.length)b=shuffle(list);return b.pop()||null}}
+function nextMonday(){const d=new Date;d.setDate(d.getDate()+((8-d.getDay())%7||7));return d}
+$("gen").onclick=()=>{
+  if(!ready)return;
+  if(!ids("rice","norice").length)return say("Add at least one dish first.");
+  say("");
+  const dish=bag(ids("rice","norice")),soup=bag(ids("soup"));
+  const pick=n=>shuffle([0,1,2,3,4,5,6]).slice(0,Math.max(0,n||0));
+  const s=pick(+$("soups").value),start=nextMonday();
+  const days=[0,1,2,3,4,5,6].map(i=>({dish:dish(),soup:s.includes(i)?soup():null}));
+  save("menu","next",{start:start.toDateString(),days});
+};
+function render(){
+  const m=menu.next;$("menu").replaceChildren();
+  if(!m)$("menu").append(el("div","No menu yet.","card"));
+  else m.days.forEach((day,i)=>{
+    const d=new Date(m.start);d.setDate(d.getDate()+i);
+    const c=el("div",null,"card");
+    c.append(el("small",d.toLocaleDateString("en-AU",{weekday:"long",day:"numeric",month:"short"})));
+    ["dish","soup"].forEach(k=>{const r=recipes[day[k]];if(r)c.append(el("div",r.name+(r.cat==="rice"?" with rice":"")))});
+    const b=el("button","Swap dish");
+    b.onclick=()=>{
+      const used=m.days.map(x=>x.dish),all=ids("rice","norice");
+      let pool=all.filter(id=>!used.includes(id));
+      if(!pool.length)pool=all.filter(id=>id!==day.dish);
+      if(!pool.length)return say("Add another dish to swap.");
+      const days=m.days.map((x,j)=>j===i?{...x,dish:shuffle(pool)[0]}:x);
+      save("menu","next",{start:m.start,days});
+    };
+    c.append(b);$("menu").append(c);
+  });
+  const open=new Set([...document.querySelectorAll("details[open]")].map(x=>x.dataset.id));
+  $("list").replaceChildren();
+  for(const k in C){
+    if($("filter").value&&$("filter").value!==k)continue;
+    const q=$("q").value.trim().toLowerCase();
+    const list=ids(k).filter(id=>(recipes[id].name+" "+recipes[id].ing).toLowerCase().includes(q)).sort((a,b)=>recipes[a].name.localeCompare(recipes[b].name));
+    if(q&&!list.length)continue;
+    $("list").append(el("h2",C[k]));
+    if(!list.length)$("list").append(el("div","No recipes yet. Add one below.","card"));
+    list.forEach(id=>{
+      const r=recipes[id],d=el("details",null,"card");d.dataset.id=id;d.open=open.has(id);
+      const edit=el("button","Edit"),del=el("button","Delete");
+      edit.onclick=()=>{editing=id;for(const f of ["name","cat","ing","steps","url"])$(f).value=r[f]||"";$("formhead").textContent="Edit recipe";$("cancel").hidden=false;$("formhead").scrollIntoView()};
+      del.onclick=()=>{if(del.textContent==="Delete")del.textContent="Tap again to delete";else save("recipes",id,null)};
+      d.append(el("summary",r.name),el("h3","Ingredients"),el("p",r.ing||"No ingredients yet.","t"),el("h3","Method"),el("p",r.steps,"t"),edit," ",del);
+      if(/^https:\/\//.test(r.url||"")){const a=el("a","Original recipe");a.href=r.url;a.target="_blank";a.rel="noopener";a.style.color="var(--go)";const p=el("p");p.append(a);d.append(p)}
+      $("list").append(d);
+    });
+  }
+  if(!$("list").childElementCount)$("list").append(el("div","No matching recipes.","card"));
+}
+function reset(){editing=null;["name","ing","steps","url"].forEach(f=>$(f).value="");$("formhead").textContent="Add a recipe";$("cancel").hidden=true}
+$("cancel").onclick=reset;
+for(const k in C){const o=el("option",C[k]);o.value=k;$("filter").append(o)}
+$("q").oninput=$("filter").onchange=()=>{if(ready)render()};
+$("jump").onclick=e=>{e.preventDefault();$("formhead").scrollIntoView()};
+const tab=m=>{$("tmenu").hidden=!m;$("trec").hidden=m;$("bmenu").className=m?"main":"";$("brec").className=m?"":"main"};
+$("brec").onclick=()=>tab(false);$("bmenu").onclick=()=>tab(true);
+$("file").onchange=async()=>{const f=$("file").files[0];if(f)$("bulk").value=await f.text()};
+$("addall").onclick=async()=>{
+  if(!ready)return;
+  $("addall").disabled=true;
+  const left=[];let n=0;
+  for(const line of $("bulk").value.split("\n").map(x=>x.trim()).filter(Boolean)){
+    const m=line.match(/^(.*),\s*(no[ -]?rice|rice|soup|dessert|general)\s*$/i);
+    let name=(m?m[1]:line).trim(),url="";
+    const t=m?m[2].toLowerCase():"general",cat=t.startsWith("no")?"norice":t;
+    if(/^https?:\/\//i.test(name)){url=name;name=(url.split(/[?#]/)[0].replace(/\/+$/,"").split("/").pop()||url).replace(/\.html?$/,"").replace(/[-_]+/g," ")}
+    if(Object.values(recipes).some(r=>url?r.url===url:r.name.toLowerCase()===name.toLowerCase()))continue;
+    let ing="",steps="";
+    if(url&&SCRAPER){try{const res=await db.call("/scrape?url="+encodeURIComponent(url));if(res.ok){const j=await res.json();name=plain(j.name)||name;ing=plain(j.ing);steps=plain(j.steps)}}catch(e){}}
+    if(await save("recipes","r"+Date.now()+"-"+n,{name,cat,url,ing,steps}))n++;else left.push(line);
+  }
+  $("bulk").value=left.join("\n");$("addall").disabled=false;
+  say("Added "+n+". "+(left.length?left.length+" didn’t save.":"Duplicates were skipped."));$("status").scrollIntoView();
+};
+$("save").onclick=async()=>{
+  const v={};for(const f of ["name","cat","ing","steps","url"])v[f]=$(f).value.trim();
+  if(!ready)return;
+  if(!v.name){say("A recipe needs a name.");$("status").scrollIntoView();return}
+  if(await save("recipes",editing||"r"+Date.now(),v)){say("Saved "+v.name+".");reset()}
+};
+function remote(){
+  let key="";try{key=localStorage.getItem("key")||""}catch(e){}
+  if(!key){key=prompt("Household passcode")||"";try{localStorage.setItem("key",key)}catch(e){}}
+  const call=async(query,opts={})=>{
+    const res=await fetch(SCRAPER+query,{...opts,headers:{"X-Key":key}});
+    if(res.status===401){try{localStorage.removeItem("key")}catch(e){}say("Wrong passcode. Reload and try again.")}
+    if(!res.ok)throw new Error(res.status);
+    return res;
+  };
+  return{call,
+    doc:path=>({set:v=>call("/db/"+path,{method:"PUT",body:JSON.stringify(v)}),delete:()=>call("/db/"+path,{method:"DELETE"})}),
+    collection:col=>({onSnapshot:(next,fail)=>{
+      let seen;
+      const poll=async()=>{
+        try{
+          const text=await(await call("/db/"+col)).text();
+          if(text!==seen){seen=text;next({docs:JSON.parse(text).map(r=>({id:r.id,data:()=>JSON.parse(r.val)}))})}
+        }catch(e){fail(e)}
+        setTimeout(poll,30000);
+      };
+      poll();
+    }})
+  };
+}
+(async()=>{
+  db=SCRAPER?remote():window.claude?await window.claude.use("db"):null;
+  if(!db){
+    try{const s=JSON.parse(localStorage.getItem("box"));if(s){recipes=s.recipes;menu=s.menu}}catch(e){}
+    ready=true;say("Saved on this device only.");render();return;
+  }
+  const got={};
+  const watch=col=>db.collection(col).onSnapshot(s=>{
+    const o={};s.docs.forEach(d=>o[d.id]=d.data());
+    if(col==="recipes")recipes=o;else menu=o;
+    got[col]=1;
+    if(got.recipes&&got.menu){if(!ready)say("");ready=true;render()}
+  },()=>say("Couldn’t load the recipes."));
+  watch("recipes");watch("menu");
+})();
+</script>
+</body>
+</html>
