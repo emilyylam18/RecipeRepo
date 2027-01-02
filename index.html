@@ -36,6 +36,7 @@ input[type=text],select,textarea{width:100%;margin:.25rem 0}button{cursor:pointe
 <input type="text" id="q" placeholder="Search names and ingredients" aria-label="Search recipes">
 <select id="filter" aria-label="Recipe type"><option value="">All types</option></select>
 <p><a href="#formhead" id="jump" style="color:var(--go)">Add recipes</a></p>
+<p><button id="fill">Get missing recipes from links</button></p>
 <div id="list"></div>
 <h2 id="formhead">Add a recipe</h2>
 <input type="text" id="name" placeholder="Recipe name" aria-label="Recipe name">
@@ -147,6 +148,23 @@ $("addall").onclick=async()=>{
   }
   $("bulk").value=left.join("\n");$("addall").disabled=false;
   say("Added "+n+". "+(left.length?left.length+" didn’t save.":"Duplicates were skipped."));$("status").scrollIntoView();
+};
+$("fill").onclick=async()=>{
+  if(!ready||!db||!db.call)return say("Not connected yet.");
+  const todo=Object.entries(recipes).filter(([,r])=>r.url&&!r.ing);
+  const failed=[];let n=0;
+  $("fill").disabled=true;
+  for(const [i,[id,r]] of todo.entries()){
+    say("Fetching "+(i+1)+" of "+todo.length+": "+r.name);
+    try{
+      const j=await(await db.call("/scrape?url="+encodeURIComponent(r.url))).json();
+      const ing=plain(j.ing);
+      if(!ing)throw new Error("empty");
+      if(await save("recipes",id,{...recipes[id],ing,steps:[recipes[id].steps,plain(j.steps)].filter(Boolean).join("\n")}))n++;
+    }catch(e){failed.push(r.name)}
+  }
+  $("fill").disabled=false;
+  say("Filled "+n+". Couldn’t read "+failed.length+(failed.length?": "+failed.join(", "):"."));
 };
 $("save").onclick=async()=>{
   const v={};for(const f of ["name","cat","ing","steps","url"])v[f]=$(f).value.trim();
